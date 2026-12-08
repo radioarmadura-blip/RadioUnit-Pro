@@ -387,6 +387,7 @@
   <!-- ===================================================================== -->
   <script>
     const OFFICIAL_LOGO_URL = "https://i.postimg.cc/R05scQp2/1000143512.png";
+    const SAVED_GOOGLE_SHEETS_URL = "https://script.google.com/macros/s/AKfycbxfTJ6DCjDz4YDD7EwzaPg7SQbKDO-o6jXDkJgavEI62Gpk61Usf4TZarM36GGDSWMW/exec";
 
     const DEFAULT_LOGO_HTML = `
       <img src="${OFFICIAL_LOGO_URL}" alt="RADIO UNIT" class="w-8 h-8 object-contain" />
@@ -567,7 +568,7 @@
       },
       adminUser: "admin",
       adminPass: "radiounit2026",
-      googleSheetsWebhookUrl: ""
+      googleSheetsWebhookUrl: SAVED_GOOGLE_SHEETS_URL
     };
 
     const DEFAULT_MONTE_DE_DIOS = {
@@ -764,6 +765,7 @@
             ...DEFAULT_CONFIG,
             ...parsed.config,
             customLogoUrl: (parsed.config && parsed.config.customLogoUrl) || OFFICIAL_LOGO_URL,
+            googleSheetsWebhookUrl: (parsed.config && parsed.config.googleSheetsWebhookUrl && parsed.config.googleSheetsWebhookUrl.trim()) || SAVED_GOOGLE_SHEETS_URL,
             socials: { ...DEFAULT_CONFIG.socials, ...(parsed.config?.socials || {}) },
             about: { ...DEFAULT_CONFIG.about, ...(parsed.config?.about || {}) }
           };
@@ -1861,7 +1863,7 @@ function doGet(e) {
 }`;
 
     function getGoogleSheetsWebhookUrl() {
-      return (state.config.googleSheetsWebhookUrl || "").trim();
+      return ((state.config && state.config.googleSheetsWebhookUrl) || SAVED_GOOGLE_SHEETS_URL || "").trim();
     }
 
     async function sendPayloadToGoogleSheets(payload) {
@@ -2572,7 +2574,7 @@ function doGet(e) {
 
           <div class="p-3 rounded-xl bg-royal-950 border border-limeunit-500/40 text-xs text-slate-200">
             <strong class="text-limeunit-400">Credenciales de Demostración:</strong><br/>
-            Usuario: <code class="text-white font-bold">admin</code> &nbsp;|&nbsp; Contraseña: <code class="text-white font-bold">radiounit2026</code>
+            Usuario: <code class="text-white font-bold">admin</code>  |  Contraseña: <code class="text-white font-bold">radiounit2026</code>
           </div>
 
           <div class="space-y-3">
@@ -2710,7 +2712,7 @@ function doGet(e) {
               </div>
               <div class="md:col-span-2">
                 <label class="block text-xs font-bold text-limeunit-400 mb-1">URL Google Apps Script Web App (Solicitudes de Canción & Mensajes Cabina)</label>
-                <input name="googleSheetsWebhookUrl" value="${c.googleSheetsWebhookUrl || ""}" placeholder="https://script.google.com/macros/s/.../exec" class="w-full px-4 py-2.5 rounded-xl bg-royal-950 border border-limeunit-500/50 text-white text-sm" />
+                <input name="googleSheetsWebhookUrl" value="${c.googleSheetsWebhookUrl || SAVED_GOOGLE_SHEETS_URL}" placeholder="https://script.google.com/macros/s/.../exec" class="w-full px-4 py-2.5 rounded-xl bg-royal-950 border border-limeunit-500/50 text-white text-sm" />
               </div>
               <div>
                 <label class="block text-xs font-bold text-slate-200 mb-1">Facebook</label>
@@ -2981,7 +2983,7 @@ function doGet(e) {
       state.config.currentTrackArtist = f.currentTrackArtist.value.trim();
       state.config.customLogoUrl = (f.customLogoUrl.value || OFFICIAL_LOGO_URL).trim();
       state.config.whatsappNumber = f.whatsappNumber.value.trim();
-      state.config.googleSheetsWebhookUrl = (f.googleSheetsWebhookUrl?.value || "").trim();
+      state.config.googleSheetsWebhookUrl = ((f.googleSheetsWebhookUrl && f.googleSheetsWebhookUrl.value) || SAVED_GOOGLE_SHEETS_URL).trim();
       state.config.socials.facebook = f.facebook.value.trim();
       state.config.socials.instagram = f.instagram.value.trim();
       state.config.socials.tiktok = f.tiktok.value.trim();

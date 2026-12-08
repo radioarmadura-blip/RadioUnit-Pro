@@ -754,7 +754,7 @@
       }
     ];
 
-    const STORAGE_KEY = "RADIO_UNIT_DB_V1";
+    const STORAGE_KEY = "RADIO_UNIT_DB_V2";
 
     function loadAppState() {
       try {
@@ -797,10 +797,8 @@
             programs: parsed.programs || DEFAULT_PROGRAMS,
             hosts: parsed.hosts || DEFAULT_HOSTS,
             news: parsed.news || DEFAULT_NEWS,
-            messages: parsed.messages || [
-              { id: "msg-demo-1", type: "Mensaje Cabina", name: "Andrea Gómez", song: "CDMX, México", text: "¡Bendiciones equipo de RADIO UNIT! Escuchándolos desde temprano en el trabajo.", reply: "", approved: true, syncStatus: "local", date: "Hoy, 08:15" },
-              { id: "msg-demo-2", type: "Mensaje Cabina", name: "Josué Hernández", song: "Guadalajara", text: "Que Dios bendiga toda la programación de hoy.", reply: "¡Bendiciones Josué! Gracias por sintonizar.", approved: true, syncStatus: "local", date: "Hoy, 09:40" }
-            ],
+            messages: Array.isArray(parsed.messages) ? parsed.messages : [],
+            deletedMessageIds: Array.isArray(parsed.deletedMessageIds) ? parsed.deletedMessageIds : [],
             poll: parsed.poll || {
               question: "¿Qué estilo musical te gustaría escuchar más en las tardes?",
               options: [
@@ -846,10 +844,8 @@
         programs: DEFAULT_PROGRAMS,
         hosts: DEFAULT_HOSTS,
         news: DEFAULT_NEWS,
-        messages: [
-          { id: "msg-demo-1", type: "Mensaje Cabina", name: "Andrea Gómez", song: "CDMX, México", text: "¡Bendiciones equipo de RADIO UNIT! Escuchándolos desde temprano en el trabajo.", reply: "", approved: true, syncStatus: "local", date: "Hoy, 08:15" },
-          { id: "msg-demo-2", type: "Mensaje Cabina", name: "Josué Hernández", song: "Guadalajara", text: "Que Dios bendiga toda la programación de hoy.", reply: "¡Bendiciones Josué! Gracias por sintonizar.", approved: true, syncStatus: "local", date: "Hoy, 09:40" }
-        ],
+        messages: [],
+        deletedMessageIds: [],
         poll: {
           question: "¿Qué estilo musical te gustaría escuchar más en las tardes?",
           options: [
@@ -1862,6 +1858,8 @@ function doGet(e) {
   }
 }`;
 
+    let isSyncingSheets = false;
+
     function getGoogleSheetsWebhookUrl() {
       return ((state.config && state.config.googleSheetsWebhookUrl) || SAVED_GOOGLE_SHEETS_URL || "").trim();
     }
@@ -1894,58 +1892,63 @@ function doGet(e) {
         }
         return;
       }
+      if (isSyncingSheets) return;
+      isSyncingSheets = true;
 
       try {
         const sep = webhookUrl.includes("?") ? "&" : "?";
-        const res = await fetch(`${webhookUrl}${sep}action=sync&_t=${Date.now()}`);
+        const res = await fetch(`${webhookUrl}${sep}action=sync&_t=${Date.now()}`, {
+          cache: "no-store"
+        });
         const data = await res.json();
         if (data && data.ok && Array.isArray(data.messages)) {
-          const remoteMap = new Map();
-          data.messages.forEach(item => {
-            if (item.id) remoteMap.set(item.id, item);
-          });
+          const deletedSet = new Set(state.deletedMessageIds || []);
+          const remoteIds = new Set();
 
-          const merged = [];
-          const seenIds = new Set();
-
-          state.messages.forEach(localMsg => {
-            if (localMsg.id && remoteMap.has(localMsg.id)) {
-              const rem = remoteMap.get(localMsg.id);
-              seenIds.add(localMsg.id);
-              merged.push({
-                ...localMsg,
-                reply: rem.reply !== undefined ? rem.reply : (localMsg.reply || ""),
-                approved: rem.approved !== undefined ? rem.approved : localMsg.approved,
-                syncStatus: "sheets"
-              });
-            } else {
-              merged.push(localMsg);
-            }
-          });
-
-          data.messages.forEach(rem => {
-            if (rem.id && !seenIds.has(rem.id)) {
-              merged.push({
-                id: rem.id,
-                type: rem.type || "Mensaje Cabina",
-                name: rem.name || "Oyente",
-                song: rem.song || "",
-                text: rem.text || "",
-                reply: rem.reply || "",
+          // Google Sheets es la fuente de verdad global:
+          // Si un mensaje se borra en Admin o directo en la hoja, desaparece en todos los dispositivos
+          const syncedMessages = data.messages
+            .filter(rem => rem && rem.id && !deletedSet.has(String(rem.id)))
+            .map(rem => {
+              const idStr = String(rem.id);
+              remoteIds.add(idStr);
+              const existingLocal = state.messages.find(m => String(m.id) === idStr);
+              return {
+                id: idStr,
+                type: rem.type || existingLocal?.type || "Mensaje Cabina",
+                name: rem.name || existingLocal?.name || "Oyente",
+                song: rem.song !== undefined ? rem.song : (existingLocal?.song || ""),
+                text: rem.text || existingLocal?.text || "",
+                reply: rem.reply !== undefined ? rem.reply : (existingLocal?.reply || ""),
                 approved: rem.approved !== false,
                 syncStatus: "sheets",
-                date: rem.timestamp ? new Date(rem.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "Google Sheet"
-              });
-            }
-          });
+                timestamp: rem.timestamp || existingLocal?.timestamp || "",
+                date: rem.timestamp
+                  ? new Date(rem.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+                  : (existingLocal?.date || "Google Sheet")
+              };
+            });
 
-          state.messages = merged;
+          // Conservar solo envíos recién creados que aún no han terminado de escribirse en Google Sheets
+          const pendingLocal = state.messages.filter(m =>
+            m.syncStatus === "pending" &&
+            m.id &&
+            !remoteIds.has(String(m.id)) &&
+            !deletedSet.has(String(m.id))
+          );
+
+          const nextMessages = [...pendingLocal, ...syncedMessages];
+          const prevSnapshot = JSON.stringify(state.messages.map(m => ({ id: m.id, reply: m.reply, approved: m.approved, text: m.text })));
+          const nextSnapshot = JSON.stringify(nextMessages.map(m => ({ id: m.id, reply: m.reply, approved: m.approved, text: m.text })));
+
+          state.messages = nextMessages;
           saveAppState();
-          if (currentRoute === "contacto" || currentRoute === "admin") {
+
+          if (prevSnapshot !== nextSnapshot && (currentRoute === "contacto" || currentRoute === "admin")) {
             renderCurrentView();
           }
           if (!silent) {
-            showToast("Muro sincronizado con Google Sheets y respuestas de cabina actualizadas.", "success");
+            showToast("Muro sincronizado con Google Sheets en tiempo real.", "success");
           }
         }
       } catch (err) {
@@ -1953,6 +1956,8 @@ function doGet(e) {
         if (!silent) {
           showToast("No se pudo leer desde Google Sheets. Verifica que el Web App esté publicado para 'Cualquier persona'.", "error");
         }
+      } finally {
+        isSyncingSheets = false;
       }
     }
 
@@ -2121,7 +2126,7 @@ function doGet(e) {
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h3 class="font-display font-extrabold text-lg text-white">Muro de Mensajes en Vivo</h3>
-                  <p class="text-xs text-slate-300">Permanece activo hasta que lo elimines en Admin • Muestra respuestas de cabina</p>
+                  <p class="text-xs text-slate-300">Sincronizado en tiempo real con Google Sheets • Se actualiza en todos los dispositivos</p>
                 </div>
                 <button onclick="syncRepliesFromGoogleSheets(false)" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-royal-950 hover:bg-royal-700 text-limeunit-400 border border-limeunit-500/40 text-xs font-extrabold transition-colors">
                   <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
@@ -2164,7 +2169,7 @@ function doGet(e) {
       const name = form.listenerName.value.trim();
       const song = form.songTitle.value.trim();
       const text = form.messageText.value.trim();
-      const recordId = "ru-" + Date.now();
+      const recordId = "ru-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6);
       const timestamp = new Date().toISOString();
 
       const isSongRequest = type === "Canción";
@@ -2177,7 +2182,7 @@ function doGet(e) {
         text: text || (isSongRequest ? `Solicitud de canción: ${song}` : `Saludo de ${name}`),
         reply: "",
         approved: true,
-        syncStatus: "local",
+        syncStatus: "pending",
         date: "Ahora mismo",
         timestamp
       };
@@ -2195,6 +2200,7 @@ function doGet(e) {
         recordObj.syncStatus = "sheets";
         saveAppState();
         if (currentRoute === "contacto") renderCurrentView();
+        setTimeout(() => syncRepliesFromGoogleSheets(true), 1500);
         showToast(
           isSongRequest
             ? "¡Solicitud de canción enviada a tu Google Sheet!"
@@ -2574,7 +2580,7 @@ function doGet(e) {
 
           <div class="p-3 rounded-xl bg-royal-950 border border-limeunit-500/40 text-xs text-slate-200">
             <strong class="text-limeunit-400">Credenciales de Demostración:</strong><br/>
-            Usuario: <code class="text-white font-bold">admin</code>  |  Contraseña: <code class="text-white font-bold">radiounit2026</code>
+            Usuario: <code class="text-white font-bold">admin</code> &nbsp;|&nbsp; Contraseña: <code class="text-white font-bold">radiounit2026</code>
           </div>
 
           <div class="space-y-3">
@@ -2856,14 +2862,16 @@ function doGet(e) {
             <div class="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 class="font-display font-extrabold text-lg text-white">Muro de Cabina y Solicitudes</h2>
-                <p class="text-xs text-slate-300">Los mensajes en el muro permanecen hasta que los elimines aquí; también puedes responderlos.</p>
+                <p class="text-xs text-slate-300">Al borrar aquí o directamente en tu Google Sheet, el mensaje se borra en todos los dispositivos conectados.</p>
               </div>
               <button onclick="syncRepliesFromGoogleSheets(false)" class="px-3.5 py-2 rounded-xl bg-royal-950 hover:bg-royal-700 text-limeunit-400 border border-limeunit-500/40 text-xs font-extrabold">
                 Sincronizar Google Sheet
               </button>
             </div>
             <div class="space-y-3">
-              ${state.messages.map(m => `
+              ${state.messages.length === 0 ? `
+                <p class="text-xs text-slate-400 p-4 rounded-2xl bg-royal-950 border border-royal-700">No hay mensajes en cabina actualmente.</p>
+              ` : state.messages.map(m => `
                 <div class="p-4 rounded-2xl bg-royal-950 border border-royal-600/60 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                   <div class="space-y-1">
                     <div class="flex items-center gap-2">
@@ -2881,7 +2889,7 @@ function doGet(e) {
                     </button>
                     <button onclick="adminDeleteItem('messages', '${m.id}')" class="px-3 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-bold flex items-center gap-1">
                       <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
-                      <span>Eliminar del Muro</span>
+                      <span>Eliminar en Todos</span>
                     </button>
                   </div>
                 </div>
@@ -3087,21 +3095,32 @@ function doGet(e) {
           id: msg.id,
           reply: replyText
         });
+        setTimeout(() => syncRepliesFromGoogleSheets(true), 1500);
         showToast("Respuesta publicada en el muro de oyentes.", "success");
       }
     }
 
     async function adminDeleteItem(collection, id) {
-      state[collection] = state[collection].filter(item => item.id !== id);
+      const idStr = String(id);
+      if (collection === "messages") {
+        if (!Array.isArray(state.deletedMessageIds)) state.deletedMessageIds = [];
+        if (!state.deletedMessageIds.includes(idStr)) {
+          state.deletedMessageIds.push(idStr);
+        }
+      }
+      state[collection] = state[collection].filter(item => String(item.id) !== idStr);
       saveAppState();
       renderCurrentView();
       if (collection === "messages") {
         await sendPayloadToGoogleSheets({
           action: "eliminar_mensaje",
-          id
+          id: idStr
         });
+        setTimeout(() => syncRepliesFromGoogleSheets(true), 1500);
+        showToast("Mensaje eliminado de Google Sheets y de todos los dispositivos.", "info");
+      } else {
+        showToast("Elemento eliminado.", "info");
       }
-      showToast("Elemento eliminado.", "info");
     }
 
     function adminSendPushAlert(e) {
@@ -3185,8 +3204,8 @@ function doGet(e) {
               Abre la sección <strong>Oyentes → Script Google Sheet</strong>, copia el código de Apps Script y pega tu URL <code>/exec</code> en <strong>Admin → Señal & Marca</strong>.
             </div>
             <div class="p-3.5 rounded-2xl bg-royal-950 border border-royal-600">
-              <strong class="text-limeunit-400 block mb-1">2. Respuestas y Eliminación en Muro</strong>
-              Los mensajes en el muro permanecen hasta que los elimines en <strong>Admin → Muro & Cabina</strong>. Escribe tu respuesta en <strong>Respuesta_Cabina</strong> en tu hoja o usa <strong>Responder</strong> en Admin.
+              <strong class="text-limeunit-400 block mb-1">2. Respuestas y Eliminación Global en Muro</strong>
+              Los mensajes en el muro se sincronizan con Google Sheets cada 10 segundos en todos los dispositivos abiertos. Si eliminas un mensaje en <strong>Admin → Muro & Cabina</strong> o en tu hoja de Google Sheets, desaparecerá en todos los equipos.
             </div>
             <div class="p-3.5 rounded-2xl bg-royal-950 border border-royal-600">
               <strong class="text-limeunit-400 block mb-1">3. Publicación Móvil (Android / iOS / PWA)</strong>
@@ -3248,6 +3267,16 @@ function doGet(e) {
         if (getGoogleSheetsWebhookUrl()) {
           syncRepliesFromGoogleSheets(true);
         }
+        setInterval(() => {
+          if (getGoogleSheetsWebhookUrl() && !document.hidden) {
+            syncRepliesFromGoogleSheets(true);
+          }
+        }, 10000);
+        document.addEventListener("visibilitychange", () => {
+          if (!document.hidden && getGoogleSheetsWebhookUrl()) {
+            syncRepliesFromGoogleSheets(true);
+          }
+        });
         if (state.userPrefs.autoPlay) {
           playStream();
         }
